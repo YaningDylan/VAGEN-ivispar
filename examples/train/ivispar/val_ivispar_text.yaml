@@ -1,0 +1,23 @@
+# Debug-sized validation pool (8 envs). Bump back up to 100 + matching
+# seed range for a real training run.
+envs:
+  - name: RemoteEnv
+    n_envs: 8
+    data_source: ivispar
+    seed: [10001, 10008, 1]
+    max_turns: 5
+    response_length_per_turn: 512
+    config:
+      base_urls: "http://localhost:8004"
+      timeout: 180
+      retries: 3
+      prompt_format: free_think
+      max_actions_per_step: 1
+      action_sep: ","
+      format_reward: 0.1
+      success_reward: 10.0
+      grid_size: 3
+      num_geoms_min: 1
+      num_geoms_max: 1
+      max_solve_distance: 1
+      render_mode: text

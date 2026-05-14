@@ -1,0 +1,50 @@
+defaults:
+  - ../../../vagen/configs/eval_default
+
+fileroot: ${oc.env:HOME}/projects/vagen
+
+envs:
+  - name: RemoteEnv
+    n_envs: 10
+    tag_id: ivispar_vision
+    seed: [0, 10, 1]
+    max_turns: 15
+    config:
+      base_urls: "http://localhost:8004"
+      timeout: 180
+      retries: 3
+      prompt_format: free_think
+      max_actions_per_step: 1
+      action_sep: ","
+      format_reward: 0.1
+      success_reward: 10.0
+      grid_size: 3
+      num_geoms_min: 1
+      num_geoms_max: 1
+      max_solve_distance: 1
+      render_mode: vision
+    chat_config:
+      temperature: 0
+      max_tokens: 1024
+      top_p: 1.0
+
+experiment:
+  dump_dir: ${fileroot}/rollouts/eval_ivispar
+  default_max_turns: 10
+
+run:
+  backend: "sglang"
+  base_seed: 0
+  max_concurrent_jobs: 1
+  resume: skip_completed
+  live_summary: true
+
+backends:
+  sglang:
+    base_url: "http://127.0.0.1:30000/v1"
+    api_key: "EMPTY"
+    model: ""
+    max_concurrency: 2
+    max_retries: 6
+    min_backoff: 0.5
+    max_backoff: 8.0

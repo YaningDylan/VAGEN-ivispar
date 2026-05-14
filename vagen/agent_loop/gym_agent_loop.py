@@ -317,9 +317,16 @@ class GymAgentLoop(AgentLoopBase):
     ) -> AgentState:
         """Generate assistant output and mark generated tokens with mask=1."""
         sampling_params_for_turn = sampling_params.copy()
-        max_new_tokens=sampling_params_for_turn.get("max_new_tokens", None) or agent_data.response_limit
+        # vllm 0.11+ uses `max_tokens`, not `max_new_tokens`. Read from either key
+        # (newer verl checkpoints sometimes preset `max_tokens`) and write back as
+        # `max_tokens` only.
+        max_new_tokens = (
+            sampling_params_for_turn.pop("max_new_tokens", None)
+            or sampling_params_for_turn.pop("max_tokens", None)
+            or agent_data.response_limit
+        )
         max_new_tokens = min(max_new_tokens, agent_data.response_limit)
-        sampling_params_for_turn["max_new_tokens"] = max_new_tokens
+        sampling_params_for_turn["max_tokens"] = max_new_tokens
             
 
         with simple_timer("generate_sequences", agent_data.metrics):
