@@ -1,23 +1,25 @@
-# Debug-sized seed pool (32 / 8). Bump n_envs back to 1000 / 100 with the
-# matching seed range for a real training run.
+# Single-object iVISPAR: 4x4 grid, 1 geom, max_solve_distance=2.
+# msd=2 keeps the puzzle solvable-by-luck for a cold-start model so GRPO gets
+# a bootstrap signal (msd=4 was unsolvable by luck -> reward stuck at 0).
+# Use n_envs: 32 with seed [1, 32, 1] for quick debug.
 envs:
   - name: RemoteEnv
-    n_envs: 32
+    n_envs: 2000
     data_source: ivispar
-    seed: [1, 32, 1]
+    seed: [1, 2000, 1]
     max_turns: 5
     response_length_per_turn: 512
     config:
       base_urls: "http://localhost:8004"
-      timeout: 180
-      retries: 3
+      timeout: 600
+      retries: 5
       prompt_format: free_think
       max_actions_per_step: 1
       action_sep: ","
       format_reward: 0.1
       success_reward: 10.0
-      grid_size: 3
+      grid_size: 4
       num_geoms_min: 1
       num_geoms_max: 1
-      max_solve_distance: 1
+      max_solve_distance: 2
       render_mode: text

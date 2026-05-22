@@ -78,15 +78,11 @@ def main(
         handler=handler,
         max_inflight=max_inflight,
     )
+    # Startup (Chrome-pool warmup) and shutdown (kill the pool) are driven by
+    # the service's lifespan via handler.astart() / handler.aclose(). The old
+    # @app.on_event hooks were silently ignored — FastAPI disables on_event
+    # once an explicit `lifespan` is set, which is why the pool never warmed.
     app = service.build()
-
-    @app.on_event("startup")
-    async def _startup():
-        await handler._ensure_infra()
-
-    @app.on_event("shutdown")
-    async def _shutdown():
-        await handler.shutdown()
 
     uvicorn.run(app, host=host, port=port, log_level="info")
 

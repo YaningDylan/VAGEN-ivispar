@@ -183,7 +183,7 @@ async def _run_benchmark(
     num_rounds: int = 1,
     num_clients: int = 8,
     num_steps: int = 3,
-    timeout: float = 300.0,
+    timeout: float = 60.0,
     leak_check_wait: float = 15.0,
     env_config_overrides: dict | None = None,
 ):
@@ -207,6 +207,28 @@ async def _run_benchmark(
         except Exception as e:
             LOGGER.error(f"Health check failed: {e}. Is the server running?")
             return
+
+        # Wait for the Chrome pool to finish warming so warmup time isn't
+        # charged to the first round's Reset measurements. Poll /sessions
+        # until pool_ready and enough idle slots exist for this benchmark.
+        warm_deadline = time.perf_counter() + 1800.0  # 30 min cap
+        while time.perf_counter() < warm_deadline:
+            try:
+                st = (await hc.get(f"{base_url}/sessions")).json()
+            except Exception:
+                await asyncio.sleep(2.0)
+                continue
+            if "pool_ready" not in st:
+                LOGGER.info("Server has no Chrome pool (older handler) — skipping pool wait")
+                break
+            ready, idle, total = (st.get("pool_ready"), st.get("pool_idle", 0),
+                                  st.get("pool_total", 0))
+            if ready and idle >= num_clients:
+                LOGGER.info(f"Chrome pool ready: {idle} idle / {total} total slots")
+                break
+            LOGGER.info(f"Waiting for Chrome pool: ready={ready} "
+                        f"idle={idle}/{total} (need {num_clients})...")
+            await asyncio.sleep(5.0)
 
     benchmark_start = time.perf_counter()
 
@@ -306,9 +328,13 @@ def main(
     num_rounds: int = 1,
     num_clients: int = 8,
     num_steps: int = 3,
-    timeout: float = 300.0,
+    timeout: float = 60.0,
     leak_check_wait: float = 15.0,
     render_mode: str = "vision",
+    grid_size: int = 3,
+    num_geoms_min: int = 1,
+    num_geoms_max: int = 1,
+    max_solve_distance: int = 1,
 ):
     """
     Run async multi-client benchmark against the iVISPAR service.
@@ -323,6 +349,9 @@ def main(
         timeout: HTTP request timeout in seconds.
         leak_check_wait: Seconds to wait after benchmark for Chrome cleanup.
         render_mode: Observation modality — vision / schematic / text.
+        grid_size: iVISPAR grid edge length (3 or 4).
+        num_geoms_min/num_geoms_max: per-episode geom-count range.
+        max_solve_distance: per-object Manhattan cap from start to goal.
     """
     asyncio.run(
         _run_benchmark(
@@ -333,7 +362,13 @@ def main(
             num_steps=num_steps,
             timeout=timeout,
             leak_check_wait=leak_check_wait,
-            env_config_overrides={"render_mode": render_mode},
+            env_config_overrides={
+                "render_mode": render_mode,
+                "grid_size": grid_size,
+                "num_geoms_min": num_geoms_min,
+                "num_geoms_max": num_geoms_max,
+                "max_solve_distance": max_solve_distance,
+            },
         )
     )
 

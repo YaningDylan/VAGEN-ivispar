@@ -27,12 +27,17 @@ mkdir -p ${EXPERIMENT_DIR}
 # Before launching, start the iVISPAR env server in another terminal:
 #   python -m vagen.envs.ivispar.serve --port 8004
 
+# Single-GPU training. PPO-training a 3B VLM (actor + critic + ref) fits on
+# one large card (>=80GB) with FSDP param/optimizer offload; pin to one GPU.
+export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}"
+
 PYTHONUNBUFFERED=1 python3 -m vagen.main_ppo \
     --config-path=${BASEDIR}/vagen/configs \
     --config-name='vagen_multiturn' \
+    +ray_kwargs.ray_init.num_gpus=1 \
     data.train_files=${DATASET_TRAIN} \
     data.val_files=${DATASET_VAL} \
-    data.train_batch_size=128 \
+    data.train_batch_size=32 \
     algorithm.adv_estimator=gae \
     algorithm.kl_ctrl.kl_coef=0.0 \
     actor_rollout_ref.model.path=${REF_MODEL_PATH} \
@@ -68,7 +73,7 @@ PYTHONUNBUFFERED=1 python3 -m vagen.main_ppo \
     trainer.critic_warmup=0 \
     trainer.logger=['console','wandb'] \
     trainer.val_before_train=True \
-    trainer.n_gpus_per_node=4 \
+    trainer.n_gpus_per_node=1 \
     trainer.nnodes=1 \
     trainer.save_freq=100 \
     trainer.test_freq=20 \

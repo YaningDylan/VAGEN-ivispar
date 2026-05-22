@@ -252,6 +252,9 @@ class GymService:
 
         @asynccontextmanager
         async def lifespan(app: FastAPI):
+            # Startup hook — handlers that pre-build resources at boot
+            # (e.g. iVISPAR warming its Chrome pool) do it here.
+            await handler.astart()
             try:
                 yield
             finally:

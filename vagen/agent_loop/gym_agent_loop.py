@@ -201,52 +201,82 @@ class GymAgentLoop(AgentLoopBase):
         self.env_max_turns = kwargs.get("max_turns", None)
         env: GymImageEnv = env_cls(env_config=env_config)
 
-        # Bootstrap: reset -> system_prompt (message order: system, then initial user)
-        init_obs, info = await env.reset(seed=seed)
-        sys_obs = await env.system_prompt()
+        # Wrap the whole rollout in try/finally so a failed reset/step/close doesn't
+        # leak the underlying server-side session (chrome+unity for the iVISPAR
+        # remote env). If reset() raises (e.g. /connect timeout under heavy load),
+        # we return an empty zero-reward trajectory and the trainer continues.
+        agent_data: Optional[AgentData] = None
+        reset_failed = False
+        try:
+            # Bootstrap: reset -> system_prompt (message order: system, then initial user)
+            try:
+                init_obs, info = await env.reset(seed=seed)
+            except Exception as exc:
+                logger.error(
+                    "Environment reset failed in '%s' seed=%s: %s",
+                    env_name, seed, exc,
+                )
+                logger.error("Reset traceback:\n%s", traceback.format_exc())
+                reset_failed = True
+                init_obs, info = {"obs_str": "Environment reset error"}, {"traj_success": False}
 
-        messages: List[Dict[str, Any]] = []
-        image_data: List[Image.Image] = []
+            sys_obs = await env.system_prompt() if not reset_failed else {}
 
-        if sys_obs:
-            messages.append({"role": "system", "content": convert_obs_to_content(sys_obs, **kwargs)})
-            sys_imgs = sys_obs.get("multi_modal_input", {}).get("<image>", []) or []
-            image_data.extend(_normalize_images(sys_imgs))
-        if init_obs:
-            messages.append({"role": "user", "content": convert_obs_to_content(init_obs, **kwargs)})
-            init_imgs = init_obs.get("multi_modal_input", {}).get("<image>", []) or []
-            image_data.extend(_normalize_images(init_imgs))
+            messages: List[Dict[str, Any]] = []
+            image_data: List[Image.Image] = []
 
-        per_turn_response_limit = int(kwargs.get("response_length_per_turn") or self.response_length)
-        per_turn_response_limit = min(per_turn_response_limit, self.response_length)
-        if per_turn_response_limit <= 0:
-            per_turn_response_limit = 1
+            if sys_obs:
+                messages.append({"role": "system", "content": convert_obs_to_content(sys_obs, **kwargs)})
+                sys_imgs = sys_obs.get("multi_modal_input", {}).get("<image>", []) or []
+                image_data.extend(_normalize_images(sys_imgs))
+            if init_obs:
+                messages.append({"role": "user", "content": convert_obs_to_content(init_obs, **kwargs)})
+                init_imgs = init_obs.get("multi_modal_input", {}).get("<image>", []) or []
+                image_data.extend(_normalize_images(init_imgs))
 
-        agent_data = AgentData(
-            messages=messages,
-            image_data=image_data,
-            metrics=metrics,
-            request_id=request_id,
-            env=env,
-            response_limit=per_turn_response_limit,
-            env_name=kwargs["env_name"],
-        )
+            per_turn_response_limit = int(kwargs.get("response_length_per_turn") or self.response_length)
+            per_turn_response_limit = min(per_turn_response_limit, self.response_length)
+            if per_turn_response_limit <= 0:
+                per_turn_response_limit = 1
 
-        # State machine: always GENERATE -> INTERACT, and decide termination inside INTERACT
-        state = AgentState.PENDING
-        while state != AgentState.TERMINATED:
-            if state == AgentState.PENDING:
-                state = await self._handle_pending_state(agent_data, sampling_params)
-            elif state == AgentState.GENERATING:
-                state = await self._handle_generating_state(agent_data, sampling_params)
-            elif state == AgentState.INTERACTING:
-                state = await self._handle_env_state(agent_data, **kwargs)
+            agent_data = AgentData(
+                messages=messages,
+                image_data=image_data,
+                metrics=metrics,
+                request_id=request_id,
+                env=env,
+                response_limit=per_turn_response_limit,
+                env_name=kwargs["env_name"],
+            )
+
+            # If reset failed, skip the state machine entirely — produce a zero-reward
+            # aborted trajectory so the trainer can keep going.
+            if not reset_failed:
+                state = AgentState.PENDING
+                while state != AgentState.TERMINATED:
+                    if state == AgentState.PENDING:
+                        state = await self._handle_pending_state(agent_data, sampling_params)
+                    elif state == AgentState.GENERATING:
+                        state = await self._handle_generating_state(agent_data, sampling_params)
+                    elif state == AgentState.INTERACTING:
+                        state = await self._handle_env_state(agent_data, **kwargs)
+                    else:
+                        logger.error(f"Invalid state: {state}")
+                        state = AgentState.TERMINATED
             else:
-                logger.error(f"Invalid state: {state}")
-                state = AgentState.TERMINATED
+                agent_data.traj_success = False
+        finally:
+            try:
+                await env.close()
+            except Exception as close_exc:
+                logger.warning(
+                    "env.close() raised for env=%s seed=%s: %s",
+                    env_name, seed, close_exc,
+                )
 
-        # Close env after loop
-        await env.close()
+        if agent_data is None:
+            # Defensive: should never happen given the above flow.
+            raise RuntimeError("agent_data was not initialized — env construction failed")
 
         # Finalize output
         resp_len = len(agent_data.response_mask)

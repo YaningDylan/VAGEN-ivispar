@@ -18,7 +18,7 @@ import logging
 import time
 import uuid
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
 from PIL import Image
@@ -175,17 +175,20 @@ class BaseGymHandler(ABC):
         ctx = self._sessions[session_id]
         ctx.last_access = time.time()
 
-        # Dispatch to appropriate method
-        if method == "system_prompt":
-            result = await self._handle_system_prompt(ctx)
-        elif method == "reset":
-            result = await self._handle_reset(ctx, params)
-        elif method == "step":
-            result = await self._handle_step(ctx, params)
-        elif method == "close":
-            result = await self._handle_close(ctx)
-        else:
-            raise ValueError(f"Unknown method: {method}")
+        # Serialise per-session: a retried /call must not run concurrently with
+        # the in-flight one (would double-recv on the env's WebSocket).
+        async with ctx.lock:
+            # Dispatch to appropriate method
+            if method == "system_prompt":
+                result = await self._handle_system_prompt(ctx)
+            elif method == "reset":
+                result = await self._handle_reset(ctx, params)
+            elif method == "step":
+                result = await self._handle_step(ctx, params)
+            elif method == "close":
+                result = await self._handle_close(ctx)
+            else:
+                raise ValueError(f"Unknown method: {method}")
 
         return result
 
@@ -316,6 +319,14 @@ class BaseGymHandler(ABC):
             "sessions": sessions_info,
         }
 
+    async def astart(self) -> None:
+        """Server-startup hook, called once from the service lifespan.
+
+        Default is a no-op. Handlers that need to pre-build resources at
+        server boot (e.g. iVISPAR warming its Chrome pool) override this.
+        """
+        return None
+
     async def aclose(self):
         """Cleanup all sessions on shutdown."""
         if self._cleanup_task and not self._cleanup_task.done():
@@ -349,3 +360,9 @@ class SessionContext:
     env: Any  # Environment instance
     created_at: float
     last_access: float
+    # Serialises calls to this session. A client that retries a slow /call
+    # (after an HTTP timeout) would otherwise start a second env method on the
+    # same session while the first is still awaiting the env's WebSocket —
+    # which raises "cannot call recv while another coroutine is already
+    # running recv". The lock makes the retry wait for the in-flight call.
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
